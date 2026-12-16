@@ -12,6 +12,21 @@ $cargoToml = Get-Content -LiteralPath (Join-Path $root 'Cargo.toml') -Raw
 if ($cargoToml -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') { throw 'No workspace version in Cargo.toml.' }
 $version = $Matches[1]
 
+# Release programs embed source paths in their error messages. Replace the
+# local ones (which contain the Windows user name) with neutral names, so a
+# published download carries nothing about this PC. These flags replace the
+# ones in .cargo\config.toml, so the static C runtime is repeated here.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+$rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
+$flags = @(
+    '-C', 'target-feature=+crt-static',
+    "--remap-path-prefix=$cargoHome=cargo",
+    "--remap-path-prefix=$rustupHome=rustup",
+    "--remap-path-prefix=$target=target",
+    "--remap-path-prefix=$root=fastfind"
+)
+$env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+
 Push-Location $root
 try {
     cargo build --release -p fastfind-cli -p fastfind-gui -p fastfind-mcp
@@ -26,6 +41,7 @@ try {
     }
 } finally {
     Pop-Location
+    Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
 }
 
 $dist = Join-Path $root 'dist'
