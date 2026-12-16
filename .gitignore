@@ -1,0 +1,5 @@
+/target
+*.ffidx
+*.tmp
+/dist
+CLAUDE.md

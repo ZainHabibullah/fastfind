@@ -1,0 +1,20 @@
+[package]
+name = "fastfind-mcp"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fastfind-mcp"
+path = "src/main.rs"
+
+[dependencies]
+fastfind-core.workspace = true
+fastfind-ntfs.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

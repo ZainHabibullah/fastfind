@@ -1,0 +1,26 @@
+[package]
+name = "fastfind-gui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fastfind-gui"
+path = "src/main.rs"
+
+[dependencies]
+fastfind-core.workspace = true
+fastfind-ntfs.workspace = true
+anyhow.workspace = true
+arc-swap.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+eframe.workspace = true
+egui_extras.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
+
+[lints]
+workspace = true
