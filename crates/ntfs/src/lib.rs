@@ -14,7 +14,10 @@ pub use usn::{record_to_change, record_to_change_with, NTFS_ROOT_ID};
 #[cfg(windows)]
 pub use win::{
     feed::{resume_check, UsnFeed},
-    icons::{init_icon_thread, shell_icon, shell_icon_large, IconImage, IconSource},
+    icons::{
+        init_icon_thread, shell_icon, shell_icon_256, shell_icon_48, shell_icon_large, IconImage,
+        IconSource,
+    },
     indexer::{index_drive, method_label, walk_feed, IndexOutcome},
     links::{scan_links, scan_links_with, LinkProbe, LinkScanReport},
     scan::{scan_volume, ScanReport},

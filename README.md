@@ -94,6 +94,7 @@ the results: count, folders vs files, and hits per drive.
 | Key | Action |
 |---|---|
 | ↑ ↓ PageUp PageDown Ctrl+Home Ctrl+End | move the selection (typing continues in the search box) |
+| ← → | move between tiles in the icon and List views, after clicking a tile |
 | Enter / double-click | open |
 | Ctrl+Enter | show in Explorer |
 | right-click | Open, Open containing folder, Copy full path, Copy name |
@@ -105,6 +106,12 @@ The sun/moon button next to **Aa** switches between light and dark; the choice i
 show the same icons as Explorer: per file type, and the file's own icon for programs and shortcuts.
 
 Click the Name or Path header to sort, and click again to reverse.
+
+The **View** button at the right of the tabs row picks the layout, with the same choices as Explorer:
+Extra large icons (256 px), Large icons (96 px), Medium icons (48 px), Small icons, List (columns that
+scroll sideways) and Details (the table). The choice is saved with the other settings. In the icon
+layouts the arrow keys move between tiles; Left and Right do so once a tile has been clicked, since in the
+search box they move the text cursor.
 
 ## Use it from Claude (MCP)
 

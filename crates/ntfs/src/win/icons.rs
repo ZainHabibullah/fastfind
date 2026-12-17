@@ -17,8 +17,10 @@ use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES,
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::{
-    SHGetFileInfoW, SHFILEINFOW, SHGFI_FLAGS, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES,
+    SHGetFileInfoW, SHGetImageList, SHFILEINFOW, SHGFI_FLAGS, SHGFI_ICON, SHGFI_SMALLICON,
+    SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHIL_EXTRALARGE, SHIL_JUMBO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
@@ -59,8 +61,8 @@ pub fn init_icon_thread() {
 struct Icon(HICON);
 impl Drop for Icon {
     fn drop(&mut self) {
-        // SAFETY: the icon came from SHGetFileInfoW with SHGFI_ICON, which
-        // the caller must destroy; it is destroyed exactly once, here.
+        // SAFETY: the icon came from SHGetFileInfoW with SHGFI_ICON or from
+        // IImageList::GetIcon, which the caller must destroy; it is destroyed exactly once, here.
         let _ = unsafe { DestroyIcon(self.0) };
     }
 }
@@ -97,7 +99,51 @@ pub fn shell_icon_large(src: IconSource<'_>) -> Result<IconImage, NtfsError> {
     icon_of(src, SHGFI_FLAGS(0))
 }
 
+/// The 48 px shell icon for `src` (Explorer's "Medium icons").
+pub fn shell_icon_48(src: IconSource<'_>) -> Result<IconImage, NtfsError> {
+    list_icon(src, SHIL_EXTRALARGE)
+}
+
+/// The 256 px shell icon for `src` (Explorer's "Extra large icons"). An icon
+/// that has no picture that large comes back as its 48 px picture in the
+/// top-left corner of an otherwise transparent 256 px image.
+pub fn shell_icon_256(src: IconSource<'_>) -> Result<IconImage, NtfsError> {
+    list_icon(src, SHIL_JUMBO)
+}
+
+/// The icon of `src` from one of the shell's larger image lists.
+fn list_icon(src: IconSource<'_>, list: u32) -> Result<IconImage, NtfsError> {
+    let index = file_info(src, SHGFI_SYSICONINDEX)?.iIcon;
+    // SAFETY: `list` is one of the SHIL_* constants; the interface pointer
+    // is returned as an owned, reference-counted IImageList.
+    let images: IImageList =
+        unsafe { SHGetImageList(list as i32) }.map_err(|source| NtfsError::Win32 {
+            op: "SHGetImageList",
+            source,
+        })?;
+    // SAFETY: `images` is a live image list; an index it does not hold makes
+    // the call fail, it is not dereferenced here.
+    let icon =
+        unsafe { images.GetIcon(index, ILD_TRANSPARENT.0) }.map_err(|source| NtfsError::Win32 {
+            op: "IImageList::GetIcon",
+            source,
+        })?;
+    if icon.is_invalid() {
+        return Err(NtfsError::Protocol("the shell returned no icon".into()));
+    }
+    icon_to_rgba(&Icon(icon))
+}
+
 fn icon_of(src: IconSource<'_>, size: SHGFI_FLAGS) -> Result<IconImage, NtfsError> {
+    let info = file_info(src, SHGFI_ICON | size)?;
+    if info.hIcon.is_invalid() {
+        return Err(NtfsError::Protocol("the shell returned no icon".into()));
+    }
+    icon_to_rgba(&Icon(info.hIcon))
+}
+
+/// Asks the shell about `src`; `what` says which fields to fill.
+fn file_info(src: IconSource<'_>, what: SHGFI_FLAGS) -> Result<SHFILEINFOW, NtfsError> {
     let (path, attrs, flags): (String, FILE_FLAGS_AND_ATTRIBUTES, SHGFI_FLAGS) = match src {
         IconSource::Extension(ext) => (
             if ext.is_empty() {
@@ -106,18 +152,14 @@ fn icon_of(src: IconSource<'_>, size: SHGFI_FLAGS) -> Result<IconImage, NtfsErro
                 ext.to_string()
             },
             FILE_ATTRIBUTE_NORMAL,
-            SHGFI_ICON | size | SHGFI_USEFILEATTRIBUTES,
+            what | SHGFI_USEFILEATTRIBUTES,
         ),
         IconSource::Folder => (
             "folder".into(),
             FILE_ATTRIBUTE_DIRECTORY,
-            SHGFI_ICON | size | SHGFI_USEFILEATTRIBUTES,
+            what | SHGFI_USEFILEATTRIBUTES,
         ),
-        IconSource::File(p) => (
-            p.to_string(),
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-            SHGFI_ICON | size,
-        ),
+        IconSource::File(p) => (p.to_string(), FILE_FLAGS_AND_ATTRIBUTES(0), what),
     };
     let wide = HSTRING::from(path);
     let mut info = SHFILEINFOW::default();
@@ -132,11 +174,10 @@ fn icon_of(src: IconSource<'_>, size: SHGFI_FLAGS) -> Result<IconImage, NtfsErro
             flags,
         )
     };
-    if ok == 0 || info.hIcon.is_invalid() {
+    if ok == 0 {
         return Err(NtfsError::Protocol("the shell returned no icon".into()));
     }
-    let icon = Icon(info.hIcon);
-    icon_to_rgba(&icon)
+    Ok(info)
 }
 
 fn bitmap_size(bmp: &Bitmap) -> Option<(i32, i32)> {
@@ -272,6 +313,13 @@ mod tests {
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
         let img = shell_icon(IconSource::File(&format!(r"{windir}\notepad.exe")))?;
         assert!(img.width >= 16);
+        for src in [IconSource::Folder, IconSource::Extension(".txt")] {
+            let medium = shell_icon_48(src)?;
+            assert!(medium.width >= 48, "{src:?}: {}", medium.width);
+            let jumbo = shell_icon_256(src)?;
+            assert_eq!((jumbo.width, jumbo.height), (256, 256), "{src:?}");
+            assert!(jumbo.rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
+        }
         Ok(())
     }
 }

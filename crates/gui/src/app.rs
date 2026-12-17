@@ -15,8 +15,9 @@ use crate::backend::{Backend, ResultSet, StartMode, VolStatus};
 use crate::bench::{FrameStats, TypingBench};
 use crate::highlight::{self, Needles};
 use crate::i18n::{self, fill, tr, Lang, T};
-use crate::icons::IconCache;
+use crate::icons::{IconCache, IconPx};
 use crate::meta::{format_size, MetaCache};
+use crate::settings::View;
 use crate::theme;
 
 pub struct Options {
@@ -89,6 +90,15 @@ pub struct App {
     settings: crate::settings::Settings,
     /// Language forced for this run by `--lang` (not saved).
     lang_override: Option<Lang>,
+    /// Tile layout from the last frame: tiles per line (row, or column
+    /// in List), tiles per screen, scroll offset and visible extent (for the keyboard and for
+    /// scrolling the selection into view).
+    grid_cols: usize,
+    grid_page: usize,
+    grid_scroll: f32,
+    grid_view_h: f32,
+    /// Width the Details table was last laid out for.
+    table_width: f32,
 }
 
 /// Result counts for the overview, for one result set.
@@ -168,6 +178,11 @@ impl App {
             summary: None,
             settings,
             lang_override: opts.lang,
+            grid_cols: 1,
+            grid_page: 1,
+            grid_scroll: 0.0,
+            grid_view_h: 0.0,
+            table_width: 0.0,
             started: opts.started,
         }
     }
@@ -247,12 +262,28 @@ impl App {
         let mut moved: Option<isize> = None;
         let mut jump: Option<usize> = None;
         let mut clear = false;
+        // In the tile layouts one arrow pair moves along a line of tiles and
+        // the other a whole line (columns in List, rows elsewhere). Left and
+        // Right stay with the search box while it has focus (they move its caret).
+        let per_line = self.grid_cols.max(1) as isize;
+        let (step, side_step) = match self.settings.view {
+            View::Details => (1, 0),
+            View::List => (1, per_line),
+            _ => (per_line, 1),
+        };
+        let tiles_have_keys = side_step != 0 && !ctx.egui_wants_keyboard_input();
         ctx.input_mut(|i| {
             if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
-                moved = Some(1);
+                moved = Some(step);
             }
             if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                moved = Some(-1);
+                moved = Some(-step);
+            }
+            if tiles_have_keys && i.consume_key(Modifiers::NONE, Key::ArrowRight) {
+                moved = Some(side_step);
+            }
+            if tiles_have_keys && i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+                moved = Some(-side_step);
             }
             if i.consume_key(Modifiers::NONE, Key::PageDown) {
                 moved = Some(page as isize);
@@ -564,6 +595,8 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(10.0);
+                self.view_toggle(ui, p);
+                ui.add_space(8.0);
                 let n = rs.hits.len();
                 // Only say "searching" once a query has been out for a
                 // moment, so fast searches don't flicker.
@@ -1036,7 +1069,8 @@ impl App {
         let mut clicked: Option<usize> = None;
 
         // Name takes about 45% of the list, Path the rest.
-        let name_w = ((ui.available_width() - 250.0) * 0.5).clamp(200.0, 520.0);
+        let width = ui.available_width();
+        let name_w = ((width - 250.0) * 0.5).clamp(200.0, 520.0);
         let mut builder = TableBuilder::new(ui)
             .striped(false)
             .resizable(true)
@@ -1047,6 +1081,12 @@ impl App {
             .column(Column::initial(84.0).at_least(56.0))
             .column(Column::initial(136.0).at_least(90.0))
             .min_scrolled_height(0.0);
+        // The table remembers its column widths, so after the window (or a
+        // side pane) changes size the columns are laid out again to fill it.
+        if (width - self.table_width).abs() > 0.5 {
+            self.table_width = width;
+            builder.reset();
+        }
         if self.scroll_to_selected {
             if let Some(s) = self.selected {
                 builder = builder.scroll_to_row(s, None);
@@ -1137,7 +1177,7 @@ impl App {
                                 p.accent,
                             );
                         }
-                        let tex = icons.get(is_dir, name, &path);
+                        let tex = icons.get(is_dir, name, &path, IconPx::S16).map(|t| t.0);
                         paint_icon(ui, is_dir, row_h, &p, tex);
                         let base = if is_dir { &name_dir_fmt } else { &name_fmt };
                         let job = highlight::job(name, &needles.name, base, &hi_fmt);
@@ -1222,6 +1262,313 @@ impl App {
         }
         action
     }
+
+    /// The View button at the right of the tabs row, with the six layouts.
+    fn view_toggle(&mut self, ui: &mut egui::Ui, p: &theme::Palette) {
+        let current = self.settings.view;
+        let b = ui
+            .add(egui::Button::new("").min_size(Vec2::new(30.0, 24.0)))
+            .on_hover_text(tr(T::View));
+        if matches!(current, View::List | View::Details) {
+            paint_list_glyph(ui, b.rect.center(), p.text);
+        } else {
+            paint_grid_glyph(ui, b.rect.center(), p.text);
+        }
+        let mut pick = None;
+        egui::Popup::menu(&b).show(|ui| {
+            ui.set_min_width(170.0);
+            ui.spacing_mut().interact_size.y = 24.0;
+            for view in View::ALL {
+                if ui.radio(view == current, tr(view_text(view))).clicked() {
+                    pick = Some(view);
+                }
+            }
+        });
+        if let Some(view) = pick.filter(|v| *v != current) {
+            self.settings.view = view;
+            crate::settings::save(&self.settings);
+            // The new layout starts from the selected item.
+            self.grid_scroll = 0.0;
+            self.grid_view_h = 0.0;
+            self.scroll_to_selected = true;
+            self.focus_search = true;
+        }
+    }
+
+    /// Results as tiles: an icon with the name under it (or beside it for
+    /// the small sizes). Tiles fill rows and scroll down, except in the List
+    /// layout, which fills columns and scrolls sideways as Explorer does.
+    /// Only the tiles on screen are laid out.
+    fn tiles(&mut self, ui: &mut egui::Ui, rs: &Arc<ResultSet>, lay: TileLayout) -> Option<Action> {
+        let n = rs.hits.len();
+        let p = *theme::palette(ui.visuals().dark_mode);
+        let font = TextStyle::Body.resolve(ui.style());
+        let fmt = |color: Color32| TextFormat {
+            font_id: font.clone(),
+            color,
+            ..TextFormat::default()
+        };
+        let name_fmt = fmt(p.text);
+        let name_dir_fmt = fmt(p.text_strong);
+        let hi_fmt = TextFormat {
+            background: p.match_bg,
+            background_corner_radius: CornerRadius::same(3),
+            ..fmt(p.match_text)
+        };
+        let selected_bg = ui.visuals().selection.bg_fill;
+
+        // A line is a row of tiles, or a column in the List layout. Room is
+        // left for the scroll bar; rows stretch their tiles to fill the width.
+        let sideways = lay.columns;
+        let avail = ui.available_size();
+        let (per_line, cell) = if sideways {
+            let height = (avail.y - 14.0).max(lay.cell.y);
+            (((height / lay.cell.y) as usize).max(1), lay.cell)
+        } else {
+            let width = (avail.x - 14.0).max(lay.cell.x);
+            let cols = ((width / lay.cell.x) as usize).max(1);
+            (cols, Vec2::new(width / cols as f32, lay.cell.y))
+        };
+        let lines = n.div_ceil(per_line);
+        let extent = if sideways { cell.x } else { cell.y };
+        self.grid_cols = per_line;
+        self.grid_page = per_line * ((self.grid_view_h / extent) as usize).max(1);
+
+        let mut area = if sideways {
+            egui::ScrollArea::horizontal()
+        } else {
+            egui::ScrollArea::vertical()
+        }
+        .id_salt(("result-tiles", sideways))
+        .auto_shrink(false);
+        if self.scroll_to_selected {
+            if let Some(s) = self.selected {
+                let start = (s / per_line) as f32 * extent;
+                let view = self.grid_view_h;
+                let mut off = self.grid_scroll;
+                if start < off || view <= 0.0 {
+                    off = start;
+                } else if start + extent > off + view {
+                    off = start + extent - view;
+                }
+                area = if sideways {
+                    area.horizontal_scroll_offset(off.max(0.0))
+                } else {
+                    area.vertical_scroll_offset(off.max(0.0))
+                };
+            }
+            self.scroll_to_selected = false;
+        }
+
+        let selected = self.selected;
+        let descending = self.descending;
+        let needles = self.needles.clone();
+        let icons = &mut self.icons;
+        let icon_pt = lay.px.points();
+        let mut action = None;
+        let mut clicked: Option<usize> = None;
+        let mut path = String::new();
+
+        let out = ui
+            .scope(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                // The mouse wheel scrolls the List layout sideways.
+                ui.style_mut().always_scroll_the_only_direction = true;
+                area.show_viewport(ui, |ui, viewport| {
+                    let along = lines as f32 * extent;
+                    if sideways {
+                        ui.set_width(along);
+                        ui.set_height(per_line as f32 * cell.y);
+                    } else {
+                        ui.set_height(along);
+                        ui.set_width(per_line as f32 * cell.x);
+                    }
+                    let origin = ui.min_rect().min;
+                    let (from, to) = if sideways {
+                        (viewport.min.x, viewport.max.x)
+                    } else {
+                        (viewport.min.y, viewport.max.y)
+                    };
+                    let first = (from / extent).floor().max(0.0) as usize;
+                    let last = ((to / extent).ceil().max(0.0) as usize).min(lines);
+                    for line in first..last {
+                        for k in 0..per_line {
+                            let i = line * per_line + k;
+                            if i >= n {
+                                break;
+                            }
+                            let hi = if descending { n - 1 - i } else { i };
+                            let Some(hit) = rs.hits.get(hi) else { break };
+                            let Some(snap) = rs.snaps.get(hit.volume) else {
+                                continue;
+                            };
+                            path.clear();
+                            snap.path_into(hit.idx, &mut path);
+                            let is_dir = snap.is_dir(hit.idx);
+                            let name = match path.rfind('\\') {
+                                Some(k) if k + 1 < path.len() => &path[k + 1..],
+                                _ => path.as_str(),
+                            };
+                            let at = if sideways {
+                                Vec2::new(line as f32 * cell.x, k as f32 * cell.y)
+                            } else {
+                                Vec2::new(k as f32 * cell.x, line as f32 * cell.y)
+                            };
+                            let tile = Rect::from_min_size(origin + at, cell)
+                                .shrink(if lay.beside { 1.0 } else { 3.0 });
+                            let resp = ui.interact(
+                                tile,
+                                ui.scope_id().with(("result-tile", i)),
+                                Sense::click(),
+                            );
+                            let bg = if selected == Some(i) {
+                                selected_bg
+                            } else if resp.hovered() {
+                                p.hover
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            ui.painter()
+                                .rect_filled(tile, CornerRadius::same(theme::RADIUS), bg);
+
+                            let icon_c = if lay.beside {
+                                Pos2::new(tile.left() + 14.0, tile.center().y)
+                            } else {
+                                Pos2::new(tile.center().x, tile.top() + 8.0 + icon_pt / 2.0)
+                            };
+                            match icons.get(is_dir, name, &path, lay.px) {
+                                Some((tex, side)) => egui::Image::new((tex, Vec2::splat(side)))
+                                    .paint_at(
+                                        ui,
+                                        Rect::from_center_size(icon_c, Vec2::splat(side)),
+                                    ),
+                                None => {
+                                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(
+                                        Rect::from_center_size(icon_c, Vec2::new(18.0, 24.0)),
+                                    ));
+                                    paint_icon(&mut child, is_dir, 24.0, &p, None);
+                                }
+                            }
+
+                            let base = if is_dir { &name_dir_fmt } else { &name_fmt };
+                            let mut job = highlight::job(name, &needles.name, base, &hi_fmt);
+                            job.wrap.break_anywhere = true;
+                            let text_at = if lay.beside {
+                                job.wrap.max_width = tile.width() - 34.0;
+                                job.wrap.max_rows = 1;
+                                None
+                            } else {
+                                job.wrap.max_width = tile.width() - 10.0;
+                                job.wrap.max_rows = 2;
+                                job.halign = Align::Center;
+                                Some(Pos2::new(tile.center().x, tile.top() + icon_pt + 14.0))
+                            };
+                            let galley = ui.fonts_mut(|f| f.layout_job(job));
+                            let text_at = text_at.unwrap_or_else(|| {
+                                Pos2::new(
+                                    tile.left() + 28.0,
+                                    tile.center().y - galley.size().y / 2.0,
+                                )
+                            });
+                            ui.painter()
+                                .with_clip_rect(tile.intersect(ui.clip_rect()))
+                                .galley(text_at, galley, p.text);
+
+                            let resp = resp.on_hover_ui(|ui| {
+                                ui.label(path.as_str());
+                            });
+                            if resp.double_clicked() {
+                                action = Some(Action::Open(path.clone()));
+                            }
+                            if resp.clicked() || resp.double_clicked() || resp.secondary_clicked() {
+                                clicked = Some(i);
+                            }
+                            resp.context_menu(|ui| {
+                                if ui.button(tr(T::Open)).clicked() {
+                                    action = Some(Action::Open(path.clone()));
+                                    ui.close();
+                                }
+                                if ui.button(tr(T::OpenContaining)).clicked() {
+                                    action = Some(Action::Reveal(path.clone()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button(tr(T::CopyFullPath)).clicked() {
+                                    action = Some(Action::Copy(path.clone(), T::CopiedPath));
+                                    ui.close();
+                                }
+                                if ui.button(tr(T::CopyName)).clicked() {
+                                    action = Some(Action::Copy(name.to_string(), T::CopiedName));
+                                    ui.close();
+                                }
+                            });
+                        }
+                    }
+                })
+            })
+            .inner;
+        let offset = out.state.clamped_offset();
+        let shown = out.inner_rect.size();
+        (self.grid_scroll, self.grid_view_h) = if sideways {
+            (offset.x, shown.x)
+        } else {
+            (offset.y, shown.y)
+        };
+
+        // Clicking a tile leaves the keys with the tiles (arrows move the
+        // selection both ways); Esc or a click returns them to the search box.
+        if let Some(i) = clicked {
+            self.selected = Some(i);
+        }
+        action
+    }
+}
+
+/// How one tile layout is drawn.
+#[derive(Clone, Copy)]
+struct TileLayout {
+    /// Smallest tile (rows stretch it to fill the width).
+    cell: Vec2,
+    px: IconPx,
+    /// Name beside the icon on one line, instead of under it on two.
+    beside: bool,
+    /// Fill columns and scroll sideways (the List layout).
+    columns: bool,
+}
+
+/// The tile layout of `view`; `None` for Details, which is the table.
+fn tile_layout(view: View) -> Option<TileLayout> {
+    let under = |px: IconPx, width: f32| TileLayout {
+        cell: Vec2::new(width, px.points() + 58.0),
+        px,
+        beside: false,
+        columns: false,
+    };
+    let beside = |width: f32, height: f32, columns: bool| TileLayout {
+        cell: Vec2::new(width, height),
+        px: IconPx::S16,
+        beside: true,
+        columns,
+    };
+    match view {
+        View::ExtraLarge => Some(under(IconPx::S256, 280.0)),
+        View::Large => Some(under(IconPx::S96, 132.0)),
+        View::Medium => Some(under(IconPx::S48, 116.0)),
+        View::Small => Some(beside(230.0, 26.0, false)),
+        View::List => Some(beside(260.0, 24.0, true)),
+        View::Details => None,
+    }
+}
+
+fn view_text(view: View) -> T {
+    match view {
+        View::ExtraLarge => T::ViewExtraLarge,
+        View::Large => T::ViewLarge,
+        View::Medium => T::ViewMedium,
+        View::Small => T::ViewSmall,
+        View::List => T::ViewList,
+        View::Details => T::ViewDetails,
+    }
 }
 
 impl eframe::App for App {
@@ -1276,7 +1623,11 @@ impl eframe::App for App {
             theme::sync_title_bar(&ctx, dark);
         }
         let p = *theme::palette(dark);
-        let page = ((ui.available_height() - 150.0) / theme::ROW_HEIGHT).max(1.0) as usize;
+        let page = if self.settings.view != View::Details {
+            self.grid_page.max(1)
+        } else {
+            ((ui.available_height() - 150.0) / theme::ROW_HEIGHT).max(1.0) as usize
+        };
         let key_action = self.keyboard(&ctx, &rs, page);
 
         let width = ui.available_width();
@@ -1356,7 +1707,10 @@ impl eframe::App for App {
                         if rs.hits.is_empty() && rs.error.is_none() {
                             self.empty_state(ui, &rs, &p);
                         } else {
-                            table_action = self.table(ui, &rs);
+                            table_action = match tile_layout(self.settings.view) {
+                                Some(lay) => self.tiles(ui, &rs, lay),
+                                None => self.table(ui, &rs),
+                            };
                         }
                     });
             });
@@ -1538,6 +1892,33 @@ fn paint_icon(
         let fold = Pos2::new(page.max.x - 4.0, page.min.y + 4.0);
         painter.line_segment([Pos2::new(page.max.x - 4.0, page.min.y), fold], stroke);
         painter.line_segment([fold, Pos2::new(page.max.x, page.min.y + 4.0)], stroke);
+    }
+}
+
+/// Three lines with a dot before each (list view).
+fn paint_list_glyph(ui: &egui::Ui, c: Pos2, color: Color32) {
+    let painter = ui.painter();
+    for dy in [-5.0, 0.0, 5.0] {
+        let y = c.y + dy;
+        painter.circle_filled(Pos2::new(c.x - 6.0, y), 1.2, color);
+        painter.line_segment(
+            [Pos2::new(c.x - 3.0, y), Pos2::new(c.x + 7.0, y)],
+            Stroke::new(1.4, color),
+        );
+    }
+}
+
+/// Four squares (grid view).
+fn paint_grid_glyph(ui: &egui::Ui, c: Pos2, color: Color32) {
+    let painter = ui.painter();
+    for (dx, dy) in [(-3.5, -3.5), (3.5, -3.5), (-3.5, 3.5), (3.5, 3.5)] {
+        let r = Rect::from_center_size(c + Vec2::new(dx, dy), Vec2::splat(5.5));
+        painter.rect_stroke(
+            r,
+            CornerRadius::same(1),
+            Stroke::new(1.3, color),
+            StrokeKind::Inside,
+        );
     }
 }
 

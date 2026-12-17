@@ -912,3 +912,28 @@ and hand-written in `server.rs`, which keeps the server free of an async runtime
   included; searches took 2.4–3.0 ms.
 - **Not done.** No live updates (the server reads saved indexes only); no tool to open files (read-only by
   design); no HTTP transport.
+
+## 22. Views
+
+The result area has six layouts, named as in Explorer and picked from a View menu at the right of the tabs
+row: Extra large icons, Large icons, Medium icons, Small icons, List and Details. The choice is saved in
+`gui-settings.txt` (`view=xlarge|large|medium|small|list`; Details, the default, writes nothing).
+
+- **Layout.** Details is the table (§ Phase 4). The others are tiles laid out by hand inside a
+  `ScrollArea::show_viewport`: only tiles that intersect the viewport are built, so a 1.2M-row result
+  costs the same per frame as a short one. Icon layouts put the name under the icon (two lines, wrapped
+  anywhere) and stretch tiles to fill each row; Small icons puts the name beside a 16 px icon; List fills
+  columns top to bottom and scrolls sideways (the mouse wheel scrolls it too). Arrow keys follow the
+  layout; Left/Right go to the tiles only when the search box does not have focus.
+- **Icons.** 16 px from `SHGetFileInfoW`; 48 px from the shell's `SHIL_EXTRALARGE` image list; 96 and
+  256 px from `SHIL_JUMBO` (96 is the 256 px picture halved with alpha-weighted averaging). Icons without
+  a 256 px picture come back from the jumbo list as their 48 px picture in a corner of a transparent
+  256 px image; that case is detected and the 48 px icon is shown at its own size instead of stretched.
+  Texture memory is bounded per size (4000 at 16 px, 2000 at 48, 500 at 96, 100 at 256: about 25 MiB
+  for the 256 px cache at most).
+- **Details table width.** egui_extras keeps column widths in its state; after the window grew the Path
+  column kept its old width and the table did not fill the area. The table is now reset whenever the
+  available width changes, which also drops widths dragged by hand.
+- **Measured** (dev machine, release build, saved index of 1.81M names, `--bench-typing` script of 153
+  steps, one run per layout): UI time per frame p50 0.36–0.69 ms, p99 1.4–6.1 ms; keystroke to results
+  on screen p50 18.1–18.7 ms in every layout, the same as Details (17.9 ms).

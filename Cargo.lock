@@ -1226,7 +1226,7 @@ dependencies = [
 
 [[package]]
 name = "fastfind-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1241,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "fastfind-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arc-swap",
  "bytemuck",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "fastfind-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1277,7 +1277,7 @@ dependencies = [
 
 [[package]]
 name = "fastfind-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "fastfind-core",
@@ -1289,7 +1289,7 @@ dependencies = [
 
 [[package]]
 name = "fastfind-ntfs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "fastfind-core",
@@ -1304,7 +1304,7 @@ dependencies = [
 
 [[package]]
 name = "fastfind-setup"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "fastfind-ntfs",
